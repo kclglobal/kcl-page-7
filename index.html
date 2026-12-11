@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self' 'unsafe-inline'; connect-src 'self' https://raw.githubusercontent.com">
+<meta name="robots" content="noindex, nofollow">
+<meta name="referrer" content="no-referrer">
+<title>Private page</title>
+<style>
+  :root { color-scheme: light dark; --page: #f9f9f9; --surface: #ffffff; --ink: #191919; --ink2: #666666; --line: #c2c2c2; --blue: #257de0; --bad: #dc3c3d; }
+  @media (prefers-color-scheme: dark) { :root { --page: #0b0b0b; --surface: #191919; --ink: #efefef; --ink2: #9c9c9c; --line: #444444; --blue: #338ced; --bad: #eb6263; } }
+  html, body { height: 100%; margin: 0; }
+  body { background: var(--page); color: var(--ink); font: 15px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif;
+         display: flex; align-items: center; justify-content: center; }
+  form { background: var(--surface); border: 1px solid var(--line); border-radius: 14px; padding: 26px;
+         width: min(380px, calc(100vw - 40px)); box-sizing: border-box; }
+  h1 { font-size: 18px; margin: 0 0 6px; }
+  p { color: var(--ink2); font-size: 13px; margin: 0 0 16px; }
+  #p { width: 100%; box-sizing: border-box; font: inherit; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px;
+       background: var(--surface); color: var(--ink); }
+  label { display: flex; gap: 8px; align-items: center; font-size: 13px; margin: 12px 0 16px; }
+  button { width: 100%; font: inherit; font-weight: 600; padding: 10px; border: 0; border-radius: 8px; background: var(--blue); color: #fff; cursor: pointer; }
+  button:disabled { opacity: 0.6; cursor: default; }
+  #msg { font-size: 13px; margin-top: 12px; min-height: 18px; color: var(--bad); }
+</style>
+</head>
+<body>
+<form id="f" hidden>
+  <h1>Private page</h1>
+  <p>Enter the passphrase to read it.</p>
+  <input id="p" type="password" autocomplete="current-password" aria-label="Passphrase" placeholder="Passphrase">
+  <label><input id="keep" type="checkbox"><span>Stay unlocked on this device</span></label>
+  <button id="go" type="submit">Unlock</button>
+  <div id="msg" role="alert"></div>
+</form>
+<script>
+// Everything else on this site is encrypted. This page asks for the passphrase, turns it into a key
+// here in the browser, and opens the rest with it. The passphrase is never sent anywhere. With
+// "stay unlocked" the key (not the passphrase) is kept in this browser in a form that cannot be read out.
+(async () => {
+  const DATA_URL = "https://raw.githubusercontent.com/kclglobal/kcl-page-7/data/state.enc.json", APP_URL = "app.enc.json", STALE_MS = 2700000;
+  const $ = id => document.getElementById(id);
+  const b64 = t => Uint8Array.from(atob(t), c => c.charCodeAt(0));
+  const db = () => new Promise((ok, no) => { const r = indexedDB.open("private-page", 1);
+    r.onupgradeneeded = () => r.result.createObjectStore("k"); r.onsuccess = () => ok(r.result); r.onerror = () => no(r.error); });
+  const store = async (mode, fn) => { try { const d = await db(); return await new Promise(ok => { const q = fn(d.transaction("k", mode).objectStore("k"));
+    q.onsuccess = () => ok(q.result || null); q.onerror = () => ok(null); }); } catch (e) { return null; } };
+  const derive = async (pass, env) => crypto.subtle.deriveKey(
+    {name: "PBKDF2", hash: "SHA-256", salt: b64(env.salt), iterations: env.iter},
+    await crypto.subtle.importKey("raw", new TextEncoder().encode(pass), "PBKDF2", false, ["deriveKey"]),
+    {name: "AES-GCM", length: 256}, false, ["decrypt"]);
+  const dec = async (env, key) => new TextDecoder().decode(await crypto.subtle.decrypt({name: "AES-GCM", iv: b64(env.iv)}, key, b64(env.ct)));
+  const show = html => { document.open(); document.write(html); document.close(); };
+
+  let env;
+  try { const r = await fetch(APP_URL, {cache: "no-store"}); if (!r.ok) throw new Error("HTTP " + r.status); env = await r.json(); }
+  catch (e) { $("f").hidden = false; $("go").disabled = true; $("msg").textContent = "The page could not be loaded (" + e.message + "). Try again shortly."; return; }
+  const tag = env.salt + ":" + env.iter;
+  const hand = key => { window.__priv = {dataUrl: DATA_URL, staleMs: STALE_MS, dec: e => dec(e, key)}; };
+
+  const saved = await store("readonly", s => s.get(tag));
+  if (saved) {
+    try { const html = await dec(env, saved); hand(saved); show(html); return; }
+    catch (e) { await store("readwrite", s => s.clear()); $("msg").textContent = "The passphrase saved on this device no longer works."; }
+  }
+  $("f").hidden = false; $("p").focus();
+  $("f").addEventListener("submit", async ev => {
+    ev.preventDefault();
+    $("go").disabled = true; $("go").textContent = "Checking"; $("msg").textContent = "";
+    try {
+      const key = await derive($("p").value.trim(), env);
+      const html = await dec(env, key);                           // throws unless the passphrase is right
+      if ($("keep").checked) await store("readwrite", s => s.put(key, tag));
+      hand(key); show(html);
+    } catch (e) { $("msg").textContent = "That passphrase did not open the page."; $("go").disabled = false; $("go").textContent = "Unlock"; $("p").select(); }
+  });
+})();
+</script>
+</body>
+</html>
