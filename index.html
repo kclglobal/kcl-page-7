@@ -41,6 +41,9 @@
 (async () => {
   const DATA_URL = "https://raw.githubusercontent.com/kclglobal/kcl-page-7/data/state.enc.json", APP_URL = "app.enc.json", STALE_MS = 2700000;
   const $ = id => document.getElementById(id);
+  if (location.protocol === "http:" && !["localhost", "127.0.0.1", "[::1]"].includes(location.hostname)) {
+    location.replace("https://" + location.host + location.pathname + location.search + location.hash); return;   // never unlock on a plain address
+  }
   const b64 = t => Uint8Array.from(atob(t), c => c.charCodeAt(0));
   const db = () => new Promise((ok, no) => { const r = indexedDB.open("private-page", 1);
     r.onupgradeneeded = () => r.result.createObjectStore("k"); r.onsuccess = () => ok(r.result); r.onerror = () => no(r.error); });
